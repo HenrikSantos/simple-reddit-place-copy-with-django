@@ -46,27 +46,41 @@ python manage.py runserver 0.0.0.0:8000
 
 A API fica disponível em `http://localhost:8000/api/pixels/`.
 
-## 4. Testar
+## 4. Testar rápido
+
+Pintar dois pixels:
 
 ```bash
 curl -X POST http://localhost:8000/api/pixels/ \
   -H 'Content-Type: application/json' \
   -d '{"pixels":[{"x":10,"y":20,"color":"#ff00aa"},{"x":11,"y":20,"color":"#00ff00"}]}'
+# {"painted": 2}
 ```
 
-Resposta esperada: `{"painted": 2}`.
+Ler o canvas inteiro:
 
-Inspecionar o que foi gravado no Redis:
+```bash
+curl http://localhost:8000/api/pixels/
+# {"width": 4096, "height": 2160, "pixels": {"10:20": "#ff00aa", "11:20": "#00ff00"}}
+```
+
+Inspecionar direto no Redis:
 
 ```bash
 docker compose exec redis redis-cli HGETALL pixelplace:pixels
 ```
 
-## Endpoint
+## Endpoints
 
-### `POST /api/pixels/`
+Base URL: `http://localhost:8000`
 
-Body JSON:
+Sem autenticação. CORS aberto. CSRF dispensado.
+
+### `POST /api/pixels/` — pintar pixels
+
+Recebe um lote de pixels e grava no Redis. Pinta o mesmo `(x, y)` mais de uma vez sobrescreve a cor.
+
+**Request body:**
 
 ```json
 {
@@ -77,21 +91,64 @@ Body JSON:
 }
 ```
 
-Validações:
+**Validações:**
 
 - `x` inteiro em `[0, 4096)`
 - `y` inteiro em `[0, 2160)`
-- `color` no formato `#RRGGBB` (hex de 6 dígitos)
+- `color` no formato `#RRGGBB` (hex de 6 dígitos, maiúsculas ou minúsculas)
 - máximo de **100.000** pixels por requisição
 
-Respostas:
+**Respostas:**
 
-| Status | Body                          |
-|--------|-------------------------------|
-| 201    | `{"painted": <int>}`          |
-| 400    | `{"error": "<mensagem>"}`     |
+| Status | Body                       | Quando                                    |
+|--------|----------------------------|-------------------------------------------|
+| 201    | `{"painted": <int>}`       | Sucesso. `painted` = nº de pixels gravados|
+| 400    | `{"error": "<mensagem>"}`  | JSON inválido ou pixel fora dos limites   |
 
-Sem autenticação. CORS aberto. CSRF dispensado neste endpoint.
+**Exemplo:**
+
+```bash
+curl -X POST http://localhost:8000/api/pixels/ \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "pixels": [
+      {"x": 100, "y": 200, "color": "#ff0000"},
+      {"x": 101, "y": 200, "color": "#00ff00"},
+      {"x": 102, "y": 200, "color": "#0000ff"}
+    ]
+  }'
+```
+
+### `GET /api/pixels/` — ler canvas
+
+Retorna o estado atual do canvas. Só retorna pixels efetivamente pintados (formato esparso).
+
+**Request:** sem body.
+
+**Resposta `200`:**
+
+```json
+{
+  "width": 4096,
+  "height": 2160,
+  "pixels": {
+    "100:200": "#ff0000",
+    "101:200": "#00ff00",
+    "102:200": "#0000ff"
+  }
+}
+```
+
+- `width` / `height`: dimensões do canvas
+- `pixels`: dicionário com chave `"x:y"` e valor da cor hex. Pixels não pintados ficam ausentes do dicionário (o cliente assume cor padrão / fundo)
+
+**Exemplo:**
+
+```bash
+curl http://localhost:8000/api/pixels/
+```
+
+> ⚠️ Em canvas muito denso (milhões de pixels pintados), a resposta pode ficar grande. Para uso de produção em escala, considere paginação por região, formato binário ou snapshot pré-renderizado — fora do escopo desta versão "simples".
 
 ## Configuração (variáveis de ambiente)
 
