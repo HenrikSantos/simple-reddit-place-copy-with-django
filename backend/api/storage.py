@@ -21,3 +21,7 @@ def paint_pixels(pixels):
     mapping = {field(p["x"], p["y"]): p["color"] for p in pixels}
     get_redis().hset(settings.REDIS_PIXELS_KEY, mapping=mapping)
     return len(mapping)
+
+
+def get_canvas():
+    return get_redis().hgetall(settings.REDIS_PIXELS_KEY)

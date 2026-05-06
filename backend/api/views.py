@@ -4,7 +4,7 @@ import re
 from django.conf import settings
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_http_methods
 
 from . import storage
 
@@ -32,17 +32,31 @@ def _validate(pixels):
 
 
 @csrf_exempt
-@require_POST
-def paint(request):
+@require_http_methods(["GET", "POST"])
+def pixels(request):
+    if request.method == "GET":
+        return _get_canvas()
+    return _paint(request)
+
+
+def _get_canvas():
+    return JsonResponse({
+        "width": settings.CANVAS_WIDTH,
+        "height": settings.CANVAS_HEIGHT,
+        "pixels": storage.get_canvas(),
+    })
+
+
+def _paint(request):
     try:
         body = json.loads(request.body or b"{}")
     except json.JSONDecodeError:
         return JsonResponse({"error": "invalid JSON"}, status=400)
 
-    pixels = body.get("pixels", [])
-    err = _validate(pixels)
+    pixels_in = body.get("pixels", [])
+    err = _validate(pixels_in)
     if err:
         return JsonResponse({"error": err}, status=400)
 
-    painted = storage.paint_pixels(pixels)
+    painted = storage.paint_pixels(pixels_in)
     return JsonResponse({"painted": painted}, status=201)

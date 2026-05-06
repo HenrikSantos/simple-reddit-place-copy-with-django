@@ -3,5 +3,5 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
-    path("pixels/", views.paint, name="paint"),
+    path("pixels/", views.pixels, name="pixels"),
 ]
