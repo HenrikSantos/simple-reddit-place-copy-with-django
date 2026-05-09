@@ -8,6 +8,8 @@ DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
 ALLOWED_HOSTS = os.environ.get("DJANGO_ALLOWED_HOSTS", "*").split(",")
 
 INSTALLED_APPS = [
+    "daphne",
+    "channels",
     "corsheaders",
     "api",
 ]
@@ -18,7 +20,7 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = "pixelplace.urls"
-WSGI_APPLICATION = "pixelplace.wsgi.application"
+ASGI_APPLICATION = "pixelplace.asgi.application"
 
 DATABASES = {}
 
@@ -29,3 +31,10 @@ CANVAS_HEIGHT = 2160
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
 REDIS_PIXELS_KEY = os.environ.get("REDIS_PIXELS_KEY", "pixelplace:pixels")
+
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {"hosts": [REDIS_URL]},
+    },
+}

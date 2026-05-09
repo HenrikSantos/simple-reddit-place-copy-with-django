@@ -1,6 +1,6 @@
 # simple-reddit-place-copy-with-django
 
-API simples estilo r/place: canvas de **4096×2160**, um único endpoint POST que recebe pixels pintados (linha, coluna, cor). Backend em **Django**, armazenamento em **Redis**.
+API simples estilo r/place: canvas de **4096×2160**, comunicação em tempo real via **WebSocket** (Django Channels). Backend em **Django**, armazenamento e camada de canais em **Redis**.
 
 ## Pré-requisitos
 
@@ -17,14 +17,12 @@ cd backend
 docker compose up -d
 ```
 
-Isso sobe um Redis 7 escutando em `localhost:6379` com volume persistente. Confere se está vivo:
+Isso sobe um Redis 7 escutando em `localhost:6379` com volume persistente. O mesmo Redis é usado tanto para os pixels quanto para a *channel layer* do Django Channels.
 
 ```bash
 docker compose ps
 docker compose exec redis redis-cli ping   # deve responder PONG
 ```
-
-> Se preferir rodar Redis nativo: `sudo apt install -y redis-server && sudo systemctl start redis-server`.
 
 ## 2. Instalar dependências do Django
 
@@ -36,33 +34,41 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-O prompt deve mudar para `(.venv) ...` depois do `source`. Se `.venv/bin/activate` não existir, é porque o `python3 -m venv` falhou — verifique se `python3.12-venv` está instalado.
-
 ## 3. Rodar o servidor
 
 ```bash
 python manage.py runserver 0.0.0.0:8000
 ```
 
-A API fica disponível em `http://localhost:8000/api/pixels/`.
+Com `daphne` em `INSTALLED_APPS`, o `runserver` já sobe em modo ASGI. Para produção, usar `daphne` direto:
+
+```bash
+daphne -b 0.0.0.0 -p 8000 pixelplace.asgi:application
+```
+
+A API WebSocket fica disponível em `ws://localhost:8000/ws/pixels/`.
 
 ## 4. Testar rápido
 
-Pintar dois pixels:
+Com um cliente WebSocket (ex.: [`websocat`](https://github.com/vi/websocat)):
 
 ```bash
-curl -X POST http://localhost:8000/api/pixels/ \
-  -H 'Content-Type: application/json' \
-  -d '{"pixels":[{"x":10,"y":20,"color":"#ff00aa"},{"x":11,"y":20,"color":"#00ff00"}]}'
-# {"painted": 2}
+websocat ws://localhost:8000/ws/pixels/
 ```
 
-Ler o canvas inteiro:
+Assim que conectar, o servidor manda o snapshot inicial:
 
-```bash
-curl http://localhost:8000/api/pixels/
-# {"width": 4096, "height": 2160, "pixels": {"10:20": "#ff00aa", "11:20": "#00ff00"}}
+```json
+{"type": "snapshot", "width": 4096, "height": 2160, "pixels": {"10:20": "#ff00aa"}}
 ```
+
+Pintar pixels mandando uma mensagem:
+
+```json
+{"type":"paint","pixels":[{"x":10,"y":20,"color":"#ff00aa"},{"x":11,"y":20,"color":"#00ff00"}]}
+```
+
+O servidor confirma com `ack` e faz broadcast de `paint` para todos os clientes conectados (inclusive o que mandou).
 
 Inspecionar direto no Redis:
 
@@ -70,22 +76,74 @@ Inspecionar direto no Redis:
 docker compose exec redis redis-cli HGETALL pixelplace:pixels
 ```
 
-## Endpoints
+## Protocolo WebSocket
 
-Base URL: `http://localhost:8000`
+Endpoint único: `ws://<host>:8000/ws/pixels/`
 
-Sem autenticação. CORS aberto. CSRF dispensado.
+Sem autenticação. CORS aberto.
 
-### `POST /api/pixels/` — pintar pixels
+### Fluxo da conexão
 
-Recebe um lote de pixels e grava no Redis. Pinta o mesmo `(x, y)` mais de uma vez sobrescreve a cor.
+1. Cliente conecta no `ws://<host>:8000/ws/pixels/`.
+2. Servidor envia **uma única vez** uma mensagem `snapshot` com o estado atual completo do canvas (todos os pixels já pintados).
+3. A partir daí, o cliente só recebe mensagens `paint` com os **deltas** — cada vez que algum cliente (inclusive ele mesmo) pinta, todos os conectados recebem só os pixels que mudaram.
+4. Pra pintar, o cliente manda uma mensagem `paint`; o servidor responde com `ack` e faz broadcast de `paint` pro grupo inteiro.
 
-**Request body:**
+Ou seja: o canvas inteiro trafega só uma vez por conexão (no `snapshot`); depois disso é tudo incremental.
+
+### Mensagens enviadas pelo servidor
+
+#### `snapshot` — estado inicial (logo após conectar)
 
 ```json
 {
+  "type": "snapshot",
+  "width": 4096,
+  "height": 2160,
+  "pixels": {
+    "100:200": "#ff0000",
+    "101:200": "#00ff00"
+  }
+}
+```
+
+`pixels` é um dicionário esparso com chave `"x:y"` e valor da cor hex. Pixels não pintados ficam ausentes.
+
+#### `paint` — broadcast em tempo real
+
+Mandado para todos os clientes do grupo sempre que alguém pinta:
+
+```json
+{
+  "type": "paint",
   "pixels": [
-    {"x": 0,    "y": 0,    "color": "#FF0000"},
+    {"x": 10, "y": 20, "color": "#ff00aa"},
+    {"x": 11, "y": 20, "color": "#00ff00"}
+  ]
+}
+```
+
+#### `ack` — confirmação para quem pintou
+
+```json
+{"type": "ack", "painted": 2}
+```
+
+#### `error` — mensagem inválida
+
+```json
+{"type": "error", "error": "<mensagem>"}
+```
+
+### Mensagens enviadas pelo cliente
+
+#### `paint` — pintar pixels
+
+```json
+{
+  "type": "paint",
+  "pixels": [
+    {"x": 0, "y": 0, "color": "#FF0000"},
     {"x": 4095, "y": 2159, "color": "#00FF00"}
   ]
 }
@@ -95,70 +153,20 @@ Recebe um lote de pixels e grava no Redis. Pinta o mesmo `(x, y)` mais de uma ve
 
 - `x` inteiro em `[0, 4096)`
 - `y` inteiro em `[0, 2160)`
-- `color` no formato `#RRGGBB` (hex de 6 dígitos, maiúsculas ou minúsculas)
-- máximo de **100.000** pixels por requisição
+- `color` no formato `#RRGGBB` (hex de 6 dígitos)
+- máximo de **100.000** pixels por mensagem
 
-**Respostas:**
-
-| Status | Body                       | Quando                                    |
-|--------|----------------------------|-------------------------------------------|
-| 201    | `{"painted": <int>}`       | Sucesso. `painted` = nº de pixels gravados|
-| 400    | `{"error": "<mensagem>"}`  | JSON inválido ou pixel fora dos limites   |
-
-**Exemplo:**
-
-```bash
-curl -X POST http://localhost:8000/api/pixels/ \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "pixels": [
-      {"x": 100, "y": 200, "color": "#ff0000"},
-      {"x": 101, "y": 200, "color": "#00ff00"},
-      {"x": 102, "y": 200, "color": "#0000ff"}
-    ]
-  }'
-```
-
-### `GET /api/pixels/` — ler canvas
-
-Retorna o estado atual do canvas. Só retorna pixels efetivamente pintados (formato esparso).
-
-**Request:** sem body.
-
-**Resposta `200`:**
-
-```json
-{
-  "width": 4096,
-  "height": 2160,
-  "pixels": {
-    "100:200": "#ff0000",
-    "101:200": "#00ff00",
-    "102:200": "#0000ff"
-  }
-}
-```
-
-- `width` / `height`: dimensões do canvas
-- `pixels`: dicionário com chave `"x:y"` e valor da cor hex. Pixels não pintados ficam ausentes do dicionário (o cliente assume cor padrão / fundo)
-
-**Exemplo:**
-
-```bash
-curl http://localhost:8000/api/pixels/
-```
-
-> ⚠️ Em canvas muito denso (milhões de pixels pintados), a resposta pode ficar grande. Para uso de produção em escala, considere paginação por região, formato binário ou snapshot pré-renderizado — fora do escopo desta versão "simples".
+Pintar o mesmo `(x, y)` mais de uma vez sobrescreve a cor.
 
 ## Configuração (variáveis de ambiente)
 
-| Variável              | Default                       | Descrição                          |
-|-----------------------|-------------------------------|------------------------------------|
-| `REDIS_URL`           | `redis://localhost:6379/0`    | URL de conexão com o Redis         |
-| `REDIS_PIXELS_KEY`    | `pixelplace:pixels`           | Chave do hash que guarda os pixels |
-| `DJANGO_DEBUG`        | `1`                           | `0` para produção                  |
-| `DJANGO_SECRET_KEY`   | `dev-insecure-key-change-me`  | Trocar em produção                 |
-| `DJANGO_ALLOWED_HOSTS`| `*`                           | Lista separada por vírgula         |
+| Variável              | Default                       | Descrição                                       |
+|-----------------------|-------------------------------|-------------------------------------------------|
+| `REDIS_URL`           | `redis://localhost:6379/0`    | Redis (storage de pixels + channel layer)       |
+| `REDIS_PIXELS_KEY`    | `pixelplace:pixels`           | Chave do hash que guarda os pixels              |
+| `DJANGO_DEBUG`        | `1`                           | `0` para produção                               |
+| `DJANGO_SECRET_KEY`   | `dev-insecure-key-change-me`  | Trocar em produção                              |
+| `DJANGO_ALLOWED_HOSTS`| `*`                           | Lista separada por vírgula                      |
 
 ## Estrutura
 
@@ -167,11 +175,14 @@ backend/
 ├── manage.py
 ├── requirements.txt
 ├── docker-compose.yml          # serviço Redis
-├── pixelplace/                 # projeto Django (settings, urls, wsgi)
-└── api/                        # app com o endpoint
-    ├── views.py                # POST /api/pixels/
-    ├── storage.py              # cliente Redis + paint_pixels()
-    └── urls.py
+├── pixelplace/                 # projeto Django
+│   ├── settings.py
+│   ├── asgi.py                 # ProtocolTypeRouter (http + websocket)
+│   └── urls.py
+└── api/                        # app com o consumer
+    ├── consumers.py            # PixelsConsumer (WebSocket)
+    ├── routing.py              # rotas WebSocket
+    └── storage.py              # cliente Redis + paint_pixels()
 ```
 
 ## Modelo de armazenamento
@@ -182,3 +193,5 @@ Os pixels ficam num **hash** Redis na chave `pixelplace:pixels`:
 - value: cor hex (ex.: `"#ff00aa"`)
 
 Pintar o mesmo pixel sobrescreve a cor anterior. Esse formato é eficiente para canvas com pintura esparsa — só os pixels efetivamente alterados ocupam espaço.
+
+A *channel layer* do Channels usa o mesmo Redis (em outro keyspace) para fazer fan-out das mensagens entre múltiplos workers/processos.
