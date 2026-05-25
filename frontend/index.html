@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PixelPlace</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <div id="toolbar">
+      <div class="tool-group">
+        <button id="tool-draw" class="active" data-tool="draw" title="Pencil (D)">Pencil</button>
+        <button id="tool-erase" data-tool="erase" title="Eraser (E)">Eraser</button>
+        <button id="tool-pan" data-tool="pan" title="Hand (H)">Hand</button>
+      </div>
+      <div class="tool-group brush-group">
+        <input type="color" id="color-picker" value="#ff4500" title="Color">
+        <span class="label">Size</span>
+        <input type="range" id="brush-size" min="1" max="30" value="1">
+        <span id="brush-size-value">1</span>
+      </div>
+      <div class="tool-group zoom-group">
+        <button id="zoom-out">-</button>
+        <span id="zoom-level">100%</span>
+        <button id="zoom-in">+</button>
+        <button id="zoom-fit">Fit</button>
+      </div>
+      <div class="tool-group status-group">
+        <span id="coords">0, 0</span>
+        <span id="connection-status" class="disconnected">disconnected</span>
+        <span id="pixel-count">0 px</span>
+      </div>
+    </div>
+    <div id="canvas-container">
+      <canvas id="canvas"></canvas>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
